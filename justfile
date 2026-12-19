@@ -1,5 +1,5 @@
 # Agent skills path
-pi_skills := "~/.config/omp/agent/skills"
+omp_skills := "~/.config/omp/agent/skills"
 opencode_skills := "~/.config/opencode/skills"
 
 default:
@@ -9,9 +9,14 @@ default:
 check *flags:
     python3 .github/scripts/source.py check {{flags}}
 
+# append a new [[sources]] entry to source.toml (default: skills/<repo>, skills/*)
+add repo *opts:
+    python3 .github/scripts/source.py add {{repo}} {{opts}}
+
 # update and reconcile skill packages with lockfile
-update:
-    python3 .github/scripts/source.py update
+# no args: sync all; with args: sync only named repos (e.g. just update Mic92/mics-skills)
+update *repos:
+    python3 .github/scripts/source.py update {{repos}}
 
 # link skill packages to destination path (preserves external symlinks)
 link path *flags:
@@ -20,5 +25,5 @@ link path *flags:
 link-opencode *flags:
     python3 .github/scripts/source.py link {{opencode_skills}} {{flags}}
 
-link-pi *flags:
-    python3 .github/scripts/source.py link {{pi_skills}} {{flags}}
+link-omp *flags:
+    python3 .github/scripts/source.py link {{omp_skills}} {{flags}}

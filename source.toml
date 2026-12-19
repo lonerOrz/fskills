@@ -39,6 +39,7 @@ skills = [
     "skills/taste-skill",
 ]
 
+
 [[sources]]
 repo = "MidAutumnMoon/TaysiTsuki"
 target = "skills/TaysiTsuki"
@@ -54,12 +55,38 @@ skills = [
     "skills/*",
 ]
 
+
 [[sources]]
 repo = "DeVaNsHk72/oxidize"
 target = "skills/oxidize"
 skills = [
     "skills/*",
 ]
+
+
+[[sources]]
+repo = "longbridge/nsh"
+target = "skills/nsh"
+skills = [
+    "skills/*",
+]
+
+
+[[sources]]
+repo = "analyticalmonk/explain-this"
+target = "skills/explain-this"
+skills = [
+    "skills/*",
+]
+
+
+[[sources]]
+repo = "programmersd21/ratatui-skill"
+target = "skills/ratatui"
+skills = [
+    "skills/*",
+]
+
 
 # Skills live in per-domain subdirs; only the → Rust migration skill is pulled.
 [[sources]]
@@ -69,11 +96,13 @@ skills = [
     "skills/developers/migrate-to-rust",
 ]
 
+
 # Single-skill repo (SKILL.md at root) → one package named after the repo.
 [[sources]]
 repo = "RealAdarsh/cpp-to-rust-skill"
 target = "skills/cpp-to-rust-skill"
 skills = ["*"]
+
 
 # Local self-authored; never fetched, never locked.
 [[sources]]

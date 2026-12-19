@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import urllib.error
@@ -22,6 +24,19 @@ LOCK_FILE = PROJECT_ROOT / "source.lock.toml"
 LOCK_VERSION = 1
 GITHUB_API = "https://api.github.com"
 USER_AGENT = "fskills-source/2.1"
+
+
+class LogLevel:
+    INFO = "INFO"
+    WARN = "WARN"
+    ERROR = "ERROR"
+
+
+def log(message: str, level: str = LogLevel.INFO) -> None:
+    """Emit a timestamped, level-tagged line to stdout (errors to stderr)."""
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{stamp}] {level:5} {message}"
+    print(line, file=sys.stderr if level == LogLevel.ERROR else sys.stdout, flush=True)
 
 
 class SourceError(Exception):
@@ -143,31 +158,72 @@ def fail(message: str) -> NoReturn:
     raise SourceError(message)
 
 
+def _tee_stderr(stream: object, captured: list[str]) -> None:
+    """Forward subprocess stderr to our stderr live while buffering it for errors."""
+    try:
+        while True:
+            chunk = stream.read(1)  # type: ignore[attr-defined]
+            if not chunk:
+                break
+            captured.append(chunk)
+            sys.stderr.write(chunk)
+            sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+
+
 def run_command(
     args: list[str],
     *,
     cwd: Path | None = None,
     retries: int = 3,
+    stream: bool = False,
 ) -> str:
     env = os.environ.copy()
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
 
     last_error = ""
     for attempt in range(1, retries + 1):
-        result = subprocess.run(
-            args,
-            cwd=cwd,
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
+        stdout = ""
+        stderr = ""
 
-        if result.returncode == 0:
-            return result.stdout
+        if stream:
+            proc = subprocess.Popen(
+                args,
+                cwd=cwd,
+                env=env,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            captured: list[str] = []
+            tee = threading.Thread(
+                target=_tee_stderr, args=(proc.stderr, captured), daemon=True
+            )
+            tee.start()
+            stdout = proc.stdout.read()
+            proc.wait()
+            tee.join()
+            stderr = "".join(captured)
+            returncode = proc.returncode
+        else:
+            result = subprocess.run(
+                args,
+                cwd=cwd,
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            stdout = result.stdout
+            stderr = result.stderr
+            returncode = result.returncode
+
+        if returncode == 0:
+            return stdout
 
         command = " ".join(args)
-        detail = result.stderr.strip() or result.stdout.strip()
+        detail = stderr.strip() or stdout.strip()
         last_error = (
             f"command failed: {command}\n{detail}"
             if detail
@@ -185,14 +241,15 @@ def run_command(
                 "tls connect error",
                 "gnutls_handshake",
                 "ssl routines",
+                "invalid index-pack output",
             )
         )
 
         if is_network_error and attempt < retries:
             summary_err = detail.splitlines()[-1] if detail else "network error"
-            print(
-                f"warning: network glitch on {args[0]} ({summary_err}), retrying ({attempt}/{retries})...",
-                file=sys.stderr,
+            log(
+                f"network glitch on {args[0]} ({summary_err}), retrying ({attempt}/{retries})...",
+                LogLevel.WARN,
             )
             time.sleep(1.5 * attempt)
             continue
@@ -534,10 +591,7 @@ def github_api_get(url: str, *, token: str | None) -> dict[str, object] | None:
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
             if token and token not in _WARNED_TOKENS:
-                print(
-                    "warning: GitHub token rejected; falling back to next auth method",
-                    file=sys.stderr,
-                )
+                log("GitHub token rejected; falling back to next auth method", LogLevel.WARN)
                 _WARNED_TOKENS.add(token)
                 drop_invalid_token(token)
             return None
@@ -944,23 +998,21 @@ def toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def render_lock(states: tuple[SourceState, ...]) -> str:
+def render_lock(commits: dict[str, str]) -> str:
     lines = [f"version = {LOCK_VERSION}", ""]
-    for state in states:
-        if state.is_local:
-            continue
+    for repo, commit in commits.items():
         lines.extend(
             [
                 "[[sources]]",
-                f"repo = {toml_string(cast(str, state.spec.repo))}",
-                f"commit = {toml_string(cast(str, state.remote_commit))}",
+                f"repo = {toml_string(repo)}",
+                f"commit = {toml_string(commit)}",
                 "",
             ]
         )
     return "\n".join(lines)
 
 
-def write_lock_atomic(states: tuple[SourceState, ...]) -> None:
+def write_lock_atomic(commits: dict[str, str]) -> None:
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
         prefix=".source-lock-",
@@ -971,10 +1023,11 @@ def write_lock_atomic(states: tuple[SourceState, ...]) -> None:
     os.close(fd)
     temporary = Path(temp_name)
     try:
-        temporary.write_text(render_lock(states), encoding="utf-8")
+        temporary.write_text(render_lock(commits), encoding="utf-8")
         temporary.replace(LOCK_FILE)
     finally:
         temporary.unlink(missing_ok=True)
+
 
 
 # ---------------------------------------------------------------------------
@@ -1064,6 +1117,7 @@ def clone_full_repository(repo: str, branch: str, destination: Path) -> None:
     command = [
         "git",
         "clone",
+        "--progress",
         "--depth",
         "1",
         "--no-tags",
@@ -1072,7 +1126,7 @@ def clone_full_repository(repo: str, branch: str, destination: Path) -> None:
         github_url(repo),
         str(destination),
     ]
-    run_command(command)
+    run_command(command, stream=True)
 
 
 def git_tracked_files(repo_dir: Path, subtree: PurePosixPath) -> tuple[str, ...]:
@@ -1100,9 +1154,9 @@ def stage_source(
         )
 
         destination = staging_target / package.name
-        destination.mkdir(parents=True, exist_ok=True)
 
         if is_root_wrap:
+            destination.mkdir(parents=True, exist_ok=True)
             for rel in git_tracked_files(repo_dir, subtree):
                 src = repo_dir / rel
                 dest = destination / rel
@@ -1196,33 +1250,33 @@ def print_state(state: SourceState) -> None:
     source_label = (
         f"{state.spec.identifier} (local)" if state.is_local else state.spec.identifier
     )
-    print(f"Source: {source_label}")
+    log(f"Source: {source_label}")
 
     if not state.is_local:
-        print(f"  branch: {state.branch}")
-        print(f"  remote: {short_commit(state.remote_commit)}")
-        print(f"  locked: {short_commit(state.locked_commit)}")
+        log(f"  branch: {state.branch}")
+        log(f"  remote: {short_commit(state.remote_commit)}")
+        log(f"  locked: {short_commit(state.locked_commit)}")
 
-    print(f"  target: {state.spec.target.as_posix()}/")
-    print(f"  status: {state.status}")
+    log(f"  target: {state.spec.target.as_posix()}/")
+    log(f"  status: {state.status}")
 
     for selector in state.spec.selectors:
-        print(f"  selector: {selector}")
+        log(f"  selector: {selector}")
     for package in state.packages:
-        print(f"    + {package.name} ({package.source_path.as_posix()})")
+        log(f"    + {package.name} ({package.source_path.as_posix()})")
 
     if state.missing_packages:
-        print("  missing locally (will add):")
+        log("  missing locally (will add):")
         for name in state.missing_packages:
-            print(f"    ! {name}")
+            log(f"    ! {name}")
 
     if state.extra_packages:
-        print("  extra locally (will prune):")
+        log("  extra locally (will prune):")
         for name in state.extra_packages:
-            print(f"    - {name}")
+            log(f"    - {name}")
 
-    print(f"  packages: {len(state.packages)}")
-    print()
+    log(f"  packages: {len(state.packages)}")
+    log("")
 
 
 # ---------------------------------------------------------------------------
@@ -1268,43 +1322,74 @@ def cmd_check(*, as_json: bool = False) -> int:
         for state in states:
             print_state(state)
 
-        print("Check passed.")
-        print(f"  sources: {len(states)}")
-        print(f"  updates: {len(updates)}")
-        print(f"  unlocked: {len(unlocked)}")
-        print(f"  local desync (missing/extra): {len(desynced)}")
-        print(f"  stale lock entries: {len(stale_lock)}")
+        log("Check passed.")
+        log(f"  sources: {len(states)}")
+        log(f"  updates: {len(updates)}")
+        log(f"  unlocked: {len(unlocked)}")
+        log(f"  local desync (missing/extra): {len(desynced)}")
+        log(f"  stale lock entries: {len(stale_lock)}")
 
     except SourceError as exc:
         if as_json:
             print(json.dumps({"error": str(exc)}, indent=2), file=sys.stderr)
         else:
-            print(f"ERROR: {exc}", file=sys.stderr)
+            log(str(exc), LogLevel.ERROR)
         return 1
 
     return 0
 
 
-def cmd_update() -> int:
+def resolve_targets(
+    states: tuple[SourceState, ...], targets: tuple[str, ...]
+) -> tuple[SourceState, ...]:
+    """Resolve repo identifiers to states; fail on unknown or ambiguous matches."""
+    by_repo: dict[str, SourceState] = {
+        cast(str, s.spec.repo): s for s in states if not s.is_local
+    }
+    selected: list[SourceState] = []
+    seen: set[str] = set()
+    for identifier in targets:
+        if identifier not in by_repo:
+            available = ", ".join(sorted(by_repo))
+            fail(f"unknown repo {identifier!r}; configured repos: {available}")
+        if identifier in seen:
+            fail(f"duplicate repo in targets: {identifier}")
+        seen.add(identifier)
+        selected.append(by_repo[identifier])
+    return tuple(selected)
+
+
+def cmd_update(targets: tuple[str, ...] = ()) -> int:
     ensure_git()
 
     try:
+        log("[1/4] Resolving sources (checking remote heads)...")
         locked = load_lock()
         states = resolve_sources(locked)
 
-        changed = tuple(state for state in states if state.needs_sync)
-        configured_remote_repos = {s.spec.repo for s in states if not s.is_local}
-        stale_lock = sorted(set(locked) - configured_remote_repos)
+        # With no targets, behave as before: sync everything that needs it.
+        # With targets, only those repos are eligible (even if up-to-date).
+        if targets:
+            selected = resolve_targets(states, targets)
+            selected_repos = {cast(str, s.spec.repo) for s in selected}
+            # Explicit targets are always synced; stale-lock removal is limited to
+            # configured repos so a targeted run never prunes unrelated lock entries.
+            changed = selected
+            stale_lock: list[str] = []
+        else:
+            selected_repos = {s.spec.repo for s in states if not s.is_local}
+            changed = tuple(state for state in states if state.needs_sync)
+            stale_lock = sorted(set(locked) - selected_repos)
 
-        print("Update plan:")
+        log(f"Update plan ({len(changed)} source(s)):")
         for state in states:
+            if targets and state not in selected:
+                continue
             if state.is_local:
-                action = "SKIP"
-                reason = "local source"
-                print(f"  {action:4} {state.spec.identifier:32} ({reason})")
+                log(f"SKIP  {state.spec.identifier:32} (local source)")
                 continue
 
-            if not state.needs_sync:
+            if not state.needs_sync and not targets:
                 action = "SKIP"
                 reason = "up-to-date"
             else:
@@ -1318,23 +1403,23 @@ def cmd_update() -> int:
                     reasons.append(f"+{len(state.missing_packages)} missing")
                 if state.extra_packages:
                     reasons.append(f"-{len(state.extra_packages)} extra")
+                if not reasons:
+                    reasons.append("forced")
                 reason = ", ".join(reasons)
 
-            print(
-                f"  {action:4} {state.spec.identifier:32} "
+            log(
+                f"{action:4} {state.spec.identifier:32} "
                 f"{short_commit(state.locked_commit)} -> {short_commit(state.remote_commit)} "
                 f"({reason})"
             )
 
         if stale_lock:
-            print("\nStale lock entries will be removed:")
+            log("Stale lock entries will be removed:")
             for repo in stale_lock:
-                print(f"  - {repo}")
-
-        print()
+                log(f"  - {repo}")
 
         if not changed and not stale_lock:
-            print("Everything is already up-to-date.")
+            log("Everything is already up-to-date.")
             return 0
 
         with tempfile.TemporaryDirectory(
@@ -1344,9 +1429,10 @@ def cmd_update() -> int:
             transaction_root = Path(transaction_name)
             staged: list[tuple[SourceState, Path]] = []
 
+            log(f"[2/4] Fetching {len(changed)} source(s)...")
             for index, state in enumerate(changed):
                 repo_dest = transaction_root / "repos" / f"repo-{index}"
-                print(f"Fetching {state.spec.identifier}@{cast(str, state.branch)}...")
+                log(f"  [{index + 1}/{len(changed)}] Fetching {state.spec.identifier}@{cast(str, state.branch)}...")
                 clone_full_repository(
                     cast(str, state.spec.repo),
                     cast(str, state.branch),
@@ -1358,17 +1444,28 @@ def cmd_update() -> int:
                 )
                 staged.append((state, staged_target))
 
+            log("[3/4] Applying staged skills atomically...")
             apply_staged_targets(tuple(staged), transaction_root)
-            write_lock_atomic(states)
+
+            # Merge new commits into the existing lock so targeted updates never
+            # clobber the pins of repos that were not synced this run.
+            log("[4/4] Updating lockfile...")
+            commits = load_lock()
+            for state in changed:
+                if state.remote_commit is not None:
+                    commits[cast(str, state.spec.repo)] = state.remote_commit
+            for repo in stale_lock:
+                commits.pop(repo, None)
+            write_lock_atomic(commits)
 
     except SourceError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        log(str(exc), LogLevel.ERROR)
         return 1
     except OSError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        log(str(exc), LogLevel.ERROR)
         return 1
 
-    print("Update completed successfully.")
+    log(f"Update completed successfully ({len(changed)} source(s) synced).")
     return 0
 
 
@@ -1407,7 +1504,7 @@ def cmd_link(destination_str: str, *, force: bool = False) -> int:
                 )
             expected_links[link_name] = pkg_path
 
-    print(f"Linking {len(expected_links)} skills to {dest_path.as_posix()}/")
+    log(f"Linking {len(expected_links)} skills to {dest_path.as_posix()}/")
 
     created = 0
     updated = 0
@@ -1429,14 +1526,14 @@ def cmd_link(destination_str: str, *, force: bool = False) -> int:
 
             if entry_name not in expected_links:
                 if is_pointing_to_fskills or force:
-                    print(f"  - prune link: {entry_name}")
+                    log(f"  - prune link: {entry_name}", LogLevel.INFO)
                     entry.unlink()
                     pruned += 1
                 continue
 
         elif entry_name in expected_links:
             if force:
-                print(f"  - force remove existing non-symlink: {entry_name}")
+                log(f"  - force remove existing non-symlink: {entry_name}", LogLevel.INFO)
                 shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
                 pruned += 1
             else:
@@ -1460,14 +1557,89 @@ def cmd_link(destination_str: str, *, force: bool = False) -> int:
         else:
             created += 1
 
-        print(f"  + link: {skill_name} -> {src_path.relative_to(PROJECT_ROOT)}")
+        log(f"  + link: {skill_name} -> {src_path.relative_to(PROJECT_ROOT)}")
         link_target.symlink_to(src_path, target_is_directory=True)
 
-    print(
+    log(
         f"Completed: {created} created, {updated} updated, {pruned} pruned."
         if (created or updated or pruned)
         else "All links are already up-to-date."
     )
+    return 0
+
+
+def cmd_add(
+    repo: str,
+    *,
+    target: str | None = None,
+    skills: tuple[str, ...] = ("skills/*",),
+) -> int:
+    """Append a new [[sources]] entry to source.toml (config only, no network)."""
+    try:
+        normalized_repo = parse_repo(repo)
+    except SourceError as exc:
+        log(str(exc), LogLevel.ERROR)
+        return 1
+
+    for selector in skills:
+        try:
+            validate_selector(selector)
+        except SourceError as exc:
+            log(str(exc), LogLevel.ERROR)
+            return 1
+
+    if target is None:
+        target = f"skills/{normalized_repo.split('/')[1]}"
+    try:
+        normalized_target = normalize_relative_path(target, field="target")
+    except SourceError as exc:
+        log(str(exc), LogLevel.ERROR)
+        return 1
+
+    try:
+        existing = parse_sources()
+    except SourceError as exc:
+        log(f"existing source.toml is invalid: {exc}", LogLevel.ERROR)
+        return 1
+
+    identifiers = {s.identifier for s in existing}
+    if normalized_repo in identifiers:
+        log(f"repo already configured: {normalized_repo}", LogLevel.ERROR)
+        return 1
+    targets = {s.target for s in existing}
+    if normalized_target in targets:
+        log(f"target already used: {normalized_target.as_posix()}", LogLevel.ERROR)
+        return 1
+
+    # Reuse the real parser for validation: build candidate text and parse it
+    # together with the existing file so every check (collisions, syntax, etc.)
+    # matches hand-written config exactly.
+    skills_str = "[" + ", ".join(toml_string(s) for s in skills) + "]"
+    block = (
+        "\n[[sources]]\n"
+        f"repo = {toml_string(normalized_repo)}\n"
+        f"target = {toml_string(normalized_target.as_posix())}\n"
+        f"skills = {skills_str}\n"
+    )
+    candidate = SOURCE_FILE.read_text(encoding="utf-8") + block
+    with tempfile.TemporaryDirectory() as temp_dir:
+        probe = Path(temp_dir) / "source.toml"
+        probe.write_text(candidate, encoding="utf-8")
+        original = SOURCE_FILE
+        try:
+            # parse_sources reads the module-level SOURCE_FILE; temporarily point
+            # it at the candidate so validation exercises the real code path.
+            globals()["SOURCE_FILE"] = probe
+            parse_sources()
+        except SourceError as exc:
+            log(f"candidate source is invalid: {exc}", LogLevel.ERROR)
+            return 1
+        finally:
+            globals()["SOURCE_FILE"] = original
+
+    SOURCE_FILE.write_text(candidate, encoding="utf-8")
+    log(f"Added {normalized_repo} -> {normalized_target.as_posix()}/ (skills: {', '.join(skills)})")
+    log("Run 'just update' to sync, then 'just link-omp' to link.")
     return 0
 
 
@@ -1480,8 +1652,13 @@ def usage() -> None:
     print(
         "Usage:\n"
         "  python .github/scripts/source.py check [--json]\n"
-        "  python .github/scripts/source.py update\n"
-        "  python .github/scripts/source.py link <destination> [--force]"
+        "  python .github/scripts/source.py update [repo ...]\n"
+        "  python .github/scripts/source.py add <repo> [--target <dir>] [--skills <sel> ...]\n"
+        "  python .github/scripts/source.py link <destination> [--force]\n"
+        "\n"
+        "update with no repo syncs every source that needs it.\n"
+        "update <repo> [...] syncs only the named repo(s), e.g. update Mic92/mics-skills.\n"
+        "add appends a [[sources]] entry (default target skills/<repo>, skills skills/*)."\
     )
 
 
@@ -1506,10 +1683,32 @@ def main(argv: list[str]) -> int:
         return cmd_check(as_json=as_json)
 
     if command == "update":
-        if len(argv) != 2:
+        return cmd_update(tuple(argv[2:]))
+
+    if command == "add":
+        repo = None
+        target = None
+        skills: list[str] = []
+        i = 2
+        while i < len(argv):
+            arg = argv[i]
+            if arg == "--target" and i + 1 < len(argv):
+                target = argv[i + 1]
+                i += 2
+            elif arg == "--skills" and i + 1 < len(argv):
+                skills.append(argv[i + 1])
+                i += 2
+            elif not arg.startswith("-") and repo is None:
+                repo = arg
+                i += 1
+            else:
+                usage()
+                return 2
+        if repo is None:
             usage()
             return 2
-        return cmd_update()
+        selected = tuple(skills) if skills else ("skills/*",)
+        return cmd_add(repo, target=target, skills=selected)
 
     if command == "link":
         if len(argv) < 3:
@@ -1534,7 +1733,7 @@ def main(argv: list[str]) -> int:
 
         return cmd_link(destination, force=force)
 
-    print(f"ERROR: unknown command: {command}", file=sys.stderr)
+    log(f"unknown command: {command}", LogLevel.ERROR)
     usage()
     return 2
 

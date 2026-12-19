@@ -2,35 +2,47 @@ version = 1
 
 [[sources]]
 repo = "Mic92/mics-skills"
-commit = "54eb2f0086148b815c5efac5b1096ebfef7522fd"
+commit = "5dfde9398c548c9a5f7bb6b4854ecd9188bc596a"
 
 [[sources]]
 repo = "mattpocock/skills"
-commit = "abeeaf95660ba9e8b7c753eb38f441ca707a8823"
+commit = "349eb107553f051004ac8fb48323ba4e0e804193"
 
 [[sources]]
 repo = "longbridge/gpui-kit"
-commit = "71cabe2f741058972db58dc17de72e5dde3ca2ab"
+commit = "813b630ca6878ca6b7508c2c6a65177bdfd55f0a"
 
 [[sources]]
 repo = "Leonxlnx/taste-skill"
-commit = "6c0b5c78f5d31776e2210305abaa210cdc0030bf"
+commit = "bada7b70eb0c0f0d59ebfeac5c3022d54646b0eb"
 
 [[sources]]
 repo = "MidAutumnMoon/TaysiTsuki"
-commit = "5c4ff135a97c855876d6ac58a486aedc4a3d0a08"
+commit = "b3495fbbbbe0ee0839388647a3f855ab06c49379"
 
 [[sources]]
 repo = "morganlinton/BeautifulRust"
-commit = "b9718436d77ee7bcf17cdcb6aa27628feb95d97a"
+commit = "355776404b0a115df476401f86e3cbe2bc9cd15d"
 
 [[sources]]
 repo = "DeVaNsHk72/oxidize"
 commit = "b1aa55a4c2b6cdae48056e3f825a623b8624642c"
 
 [[sources]]
+repo = "longbridge/nsh"
+commit = "43f0770b500cfb08c728f09cbfcdf78d95076d10"
+
+[[sources]]
+repo = "analyticalmonk/explain-this"
+commit = "f64dab456ca23a351fe4d932c4e73bc91d3f2c52"
+
+[[sources]]
+repo = "programmersd21/ratatui-skill"
+commit = "8aa5c8a405c7e8f45b07885b22d28e1e34a70ad7"
+
+[[sources]]
 repo = "google/skills"
-commit = "4bb21ebfa085f6307d5d62bc21765e1d3433f11d"
+commit = "4f45609398939b38c39045e4c1d0a184b99838ac"
 
 [[sources]]
 repo = "RealAdarsh/cpp-to-rust-skill"
