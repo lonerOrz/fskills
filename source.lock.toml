@@ -51,3 +51,7 @@ commit = "44c4a858b2e7b672ed2e91d4a84fbf51feb7f32c"
 [[sources]]
 repo = "cathrynlavery/diagram-design"
 commit = "95425ddeaa260935288e498ac36f1a8a7cbd90e6"
+
+[[sources]]
+repo = "LearnPrompt/vibecoding-humanizer"
+commit = "4f5f659c842e90d009d1ae3ec85affc64ab582f6"

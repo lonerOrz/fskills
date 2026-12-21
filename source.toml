@@ -113,3 +113,8 @@ skills = ["*"]
 repo = "cathrynlavery/diagram-design"
 target = "skills/diagram-design"
 skills = ["skills/*"]
+
+[[sources]]
+repo = "LearnPrompt/vibecoding-humanizer"
+target = "skills/vibecoding-humanizer"
+skills = ["*"]
