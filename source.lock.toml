@@ -6,11 +6,11 @@ commit = "5dfde9398c548c9a5f7bb6b4854ecd9188bc596a"
 
 [[sources]]
 repo = "mattpocock/skills"
-commit = "349eb107553f051004ac8fb48323ba4e0e804193"
+commit = "6634aff3416b6cd9cc6ac825ab68349096ff35eb"
 
 [[sources]]
 repo = "longbridge/gpui-kit"
-commit = "813b630ca6878ca6b7508c2c6a65177bdfd55f0a"
+commit = "37e1bfd31fa37dcf7c3d281e1d834f0a050981b4"
 
 [[sources]]
 repo = "Leonxlnx/taste-skill"
@@ -18,7 +18,7 @@ commit = "bada7b70eb0c0f0d59ebfeac5c3022d54646b0eb"
 
 [[sources]]
 repo = "MidAutumnMoon/TaysiTsuki"
-commit = "b3495fbbbbe0ee0839388647a3f855ab06c49379"
+commit = "f1e8a4528ffec932cbfafa9691ce003b95c75241"
 
 [[sources]]
 repo = "morganlinton/BeautifulRust"
@@ -30,7 +30,7 @@ commit = "b1aa55a4c2b6cdae48056e3f825a623b8624642c"
 
 [[sources]]
 repo = "longbridge/nsh"
-commit = "43f0770b500cfb08c728f09cbfcdf78d95076d10"
+commit = "d3cfd44a67bb465ff7f7ddc75b681d3d9e7c9d33"
 
 [[sources]]
 repo = "analyticalmonk/explain-this"
