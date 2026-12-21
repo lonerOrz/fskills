@@ -47,3 +47,7 @@ commit = "4f45609398939b38c39045e4c1d0a184b99838ac"
 [[sources]]
 repo = "RealAdarsh/cpp-to-rust-skill"
 commit = "44c4a858b2e7b672ed2e91d4a84fbf51feb7f32c"
+
+[[sources]]
+repo = "cathrynlavery/diagram-design"
+commit = "95425ddeaa260935288e498ac36f1a8a7cbd90e6"

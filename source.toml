@@ -108,3 +108,8 @@ skills = ["*"]
 [[sources]]
 path = "skills/loner"
 skills = ["*"]
+
+[[sources]]
+repo = "cathrynlavery/diagram-design"
+target = "skills/diagram-design"
+skills = ["skills/*"]

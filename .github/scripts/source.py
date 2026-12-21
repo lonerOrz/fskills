@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import concurrent.futures
 import datetime
 import json
 import os
@@ -23,7 +24,8 @@ LOCK_FILE = PROJECT_ROOT / "source.lock.toml"
 
 LOCK_VERSION = 1
 GITHUB_API = "https://api.github.com"
-USER_AGENT = "fskills-source/2.1"
+USER_AGENT = "fskills-source/2.2"
+GITHUB_REPO_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 class LogLevel:
@@ -355,13 +357,32 @@ def parse_package_name(
 
 def parse_repo(value: object) -> str:
     repo = as_string(value, context="repo")
+    original = repo
+
+    # Normalize GitHub's "Copy URL" formats to the canonical `owner/repository`
+    # at this single entry point, so config, lockfile, URL building and dedup
+    # all keep seeing one shape: https/ssh URLs, git@host: forms, and .git suffix.
+    repo = repo.rstrip("/")
+    if repo.endswith(".git"):
+        repo = repo[: -len(".git")]
+
+    for prefix in (
+        "https://github.com/",
+        "http://github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+    ):
+        if repo.startswith(prefix):
+            repo = repo[len(prefix) :]
+            break
+
     parts = repo.split("/")
     if len(parts) != 2:
-        fail(f"repo must use 'owner/repository' format: {repo!r}")
+        fail(f"repo must use 'owner/repository' format: {original!r}")
 
     owner, name = parts
-    if not owner or not name or any(part in {".", ".."} for part in parts):
-        fail(f"invalid repo: {repo!r}")
+    if not GITHUB_REPO_PATTERN.fullmatch(owner) or not GITHUB_REPO_PATTERN.fullmatch(name):
+        fail(f"invalid repo: {original!r}")
 
     return repo
 
@@ -536,28 +557,28 @@ def validate_targets(sources: tuple[SourceSpec, ...]) -> None:
 # GitHub authentication and API
 # ---------------------------------------------------------------------------
 
+_TOKEN_LOCK = threading.Lock()
 _VALID_TOKENS_CACHE: list[str] | None = None
 _WARNED_TOKENS: set[str] = set()
 
 
-def github_tokens() -> tuple[str, ...]:
-    global _VALID_TOKENS_CACHE
-    if _VALID_TOKENS_CACHE is not None:
-        return tuple(_VALID_TOKENS_CACHE)
-
+def _discover_tokens() -> tuple[str, ...]:
+    """Collect credentials in priority order: gh CLI, GH_TOKEN, GITHUB_TOKEN."""
     tokens: list[str] = []
-    for variable in ("GH_TOKEN", "GITHUB_TOKEN"):
-        token = os.environ.get(variable)
-        if token and token.strip() and token.strip() not in tokens:
-            tokens.append(token.strip())
 
     if shutil.which("gh") is not None:
         try:
+            # Hide both env vars so `gh auth token` reports gh's own configured
+            # account; gh reads GH_TOKEN and GITHUB_TOKEN alike.
+            env = os.environ.copy()
+            env.pop("GH_TOKEN", None)
+            env.pop("GITHUB_TOKEN", None)
             result = subprocess.run(
                 ["gh", "auth", "token"],
                 capture_output=True,
                 text=True,
                 check=False,
+                env=env,
             )
             if result.returncode == 0:
                 gh_token = result.stdout.strip()
@@ -566,13 +587,33 @@ def github_tokens() -> tuple[str, ...]:
         except OSError:
             pass
 
-    _VALID_TOKENS_CACHE = tokens
-    return tuple(_VALID_TOKENS_CACHE)
+    for variable in ("GH_TOKEN", "GITHUB_TOKEN"):
+        token = os.environ.get(variable)
+        if token and token.strip() and token.strip() not in tokens:
+            tokens.append(token.strip())
+
+    return tuple(tokens)
+
+
+def github_tokens() -> tuple[str, ...]:
+    global _VALID_TOKENS_CACHE
+    with _TOKEN_LOCK:
+        if _VALID_TOKENS_CACHE is None:
+            _VALID_TOKENS_CACHE = list(_discover_tokens())
+        return tuple(_VALID_TOKENS_CACHE)
 
 
 def drop_invalid_token(token: str) -> None:
-    if _VALID_TOKENS_CACHE and token in _VALID_TOKENS_CACHE:
-        _VALID_TOKENS_CACHE.remove(token)
+    with _TOKEN_LOCK:
+        if _VALID_TOKENS_CACHE and token in _VALID_TOKENS_CACHE:
+            _VALID_TOKENS_CACHE.remove(token)
+
+
+def _warn_token_once(token: str, reason: str) -> None:
+    with _TOKEN_LOCK:
+        if token not in _WARNED_TOKENS:
+            _WARNED_TOKENS.add(token)
+            log(f"GitHub token {reason}; falling back to next auth method", LogLevel.WARN)
 
 
 def github_api_get(url: str, *, token: str | None) -> dict[str, object] | None:
@@ -589,16 +630,13 @@ def github_api_get(url: str, *, token: str | None) -> dict[str, object] | None:
         with urllib.request.urlopen(request, timeout=12) as response:
             body = response.read()
     except urllib.error.HTTPError as exc:
-        if exc.code == 401:
-            if token and token not in _WARNED_TOKENS:
-                log("GitHub token rejected; falling back to next auth method", LogLevel.WARN)
-                _WARNED_TOKENS.add(token)
+        if exc.code in (401, 403):
+            if token:
+                _warn_token_once(token, "rejected" if exc.code == 401 else "rate-limited")
                 drop_invalid_token(token)
             return None
 
         detail = exc.read().decode("utf-8", errors="replace").strip()
-        if exc.code == 403:
-            fail(f"GitHub API rate limit or permission error for {url}: {detail}")
         fail(f"GitHub API returned HTTP {exc.code} for {url}: {detail}")
     except urllib.error.URLError as exc:
         fail(f"GitHub API request failed for {url}: {exc.reason}")
@@ -1084,9 +1122,17 @@ def build_source_state(
     )
 
 
+def worker_count(item_count: int) -> int:
+    """Cap concurrency at ~80% of CPU cores, with a small floor for I/O-bound work."""
+    cores = os.cpu_count() or 1
+    return max(2, min(item_count, int(cores * 0.8)))
+
+
 def resolve_sources(locked_commits: dict[str, str]) -> tuple[SourceState, ...]:
     sources = parse_sources()
-    states = tuple(build_source_state(source, locked_commits) for source in sources)
+    workers = worker_count(len(sources))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        states = tuple(pool.map(lambda s: build_source_state(s, locked_commits), sources))
     validate_destination_collisions(states)
     return states
 
@@ -1348,7 +1394,10 @@ def resolve_targets(
     }
     selected: list[SourceState] = []
     seen: set[str] = set()
-    for identifier in targets:
+    for raw_identifier in targets:
+        # Normalize the same GitHub URL / SSH forms accepted by `add` so a
+        # target copied from the browser matches the canonical stored repo.
+        identifier = parse_repo(raw_identifier)
         if identifier not in by_repo:
             available = ", ".join(sorted(by_repo))
             fail(f"unknown repo {identifier!r}; configured repos: {available}")
