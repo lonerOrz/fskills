@@ -13,6 +13,14 @@ check *flags:
 add repo *opts:
     python3 .github/scripts/source.py add {{repo}} {{opts}}
 
+# remove a source entry and prune its synced target and lock entry
+remove repo:
+    python3 .github/scripts/source.py remove {{repo}}
+
+# edit an existing source entry (target/skills/branch/package-name)
+edit repo *opts:
+    python3 .github/scripts/source.py edit {{repo}} {{opts}}
+
 # update and reconcile skill packages with lockfile
 # no args: sync all; with args: sync only named repos (e.g. just update Mic92/mics-skills)
 update *repos:

@@ -423,15 +423,14 @@ def validate_selector(selector: str) -> None:
     normalize_selector_path(selector)
 
 
-def parse_sources() -> tuple[SourceSpec, ...]:
-    data = load_toml(SOURCE_FILE)
-    raw_sources = data.get("sources")
+def parse_sources(path: Path | None = None) -> tuple[SourceSpec, ...]:
+    source_path = SOURCE_FILE if path is None else path
+    data = load_toml(source_path)
+    raw_sources = data.get("sources", [])
     if not isinstance(raw_sources, list):
         fail("source.toml must contain [[sources]] entries")
 
     raw_items = cast(list[object], raw_sources)
-    if not raw_items:
-        fail("source.toml must contain at least one [[sources]] entry")
 
     allowed_keys = {"repo", "path", "branch", "target", "skills", "package_name"}
     result: list[SourceSpec] = []
@@ -551,6 +550,107 @@ def validate_targets(sources: tuple[SourceSpec, ...]) -> None:
                 fail(
                     f"source targets overlap: {id_a} -> {target_a} and {id_b} -> {target_b}"
                 )
+
+
+def source_block_layout(text: str) -> list[tuple[int, int, int]]:
+    """Return (block_start, header_start, block_end) offsets for each [[sources]] block.
+
+    Leading comment lines directly above a header belong to that block, so
+    removing or editing a block keeps comments attached to neighbouring blocks.
+    """
+    header_pattern = re.compile(r"^\s*\[\[sources\]\]\s*(?:#.*)?$")
+    lines = text.splitlines(keepends=True)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+
+    headers = [
+        index
+        for index, line in enumerate(lines)
+        if header_pattern.match(line.rstrip("\r\n"))
+    ]
+    starts: list[int] = []
+    for header in headers:
+        start = header
+        while start > 0 and lines[start - 1].lstrip().startswith("#"):
+            start -= 1
+        starts.append(start)
+
+    layout: list[tuple[int, int, int]] = []
+    for index, header in enumerate(headers):
+        block_end_line = starts[index + 1] if index + 1 < len(starts) else len(lines)
+        layout.append(
+            (offsets[starts[index]], offsets[header], offsets[block_end_line])
+        )
+    return layout
+
+
+def render_source_block(spec: SourceSpec) -> str:
+    lines = ["[[sources]]"]
+    if spec.is_local:
+        local_path = cast(Path, spec.path)
+        lines.append(f"path = {toml_string(local_path.as_posix())}")
+        if spec.target != local_path:
+            lines.append(f"target = {toml_string(spec.target.as_posix())}")
+    else:
+        repo = cast(str, spec.repo)
+        lines.append(f"repo = {toml_string(repo)}")
+        lines.append(f"target = {toml_string(spec.target.as_posix())}")
+        if spec.branch is not None:
+            lines.append(f"branch = {toml_string(spec.branch)}")
+
+    skills = "[" + ", ".join(toml_string(selector) for selector in spec.selectors) + "]"
+    lines.append(f"skills = {skills}")
+
+    if not spec.is_local and spec.package_name is not None:
+        default_name = cast(str, spec.repo).split("/")[1]
+        if spec.package_name != default_name:
+            lines.append(f"package_name = {toml_string(spec.package_name)}")
+
+    return "\n".join(lines) + "\n"
+
+
+def validate_source_candidate(candidate: str) -> tuple[SourceSpec, ...]:
+    """Parse candidate source.toml text through the same validation as the real file."""
+    with tempfile.TemporaryDirectory(
+        prefix=".fskills-config-",
+        dir=PROJECT_ROOT,
+    ) as temp_name:
+        probe = Path(temp_name) / "source.toml"
+        probe.write_text(candidate, encoding="utf-8")
+        return parse_sources(probe)
+
+
+def resolve_configured_source(
+    specs: tuple[SourceSpec, ...],
+    raw_identifier: str,
+) -> tuple[int, SourceSpec]:
+    for index, spec in enumerate(specs):
+        if spec.identifier == raw_identifier:
+            return index, spec
+
+    try:
+        normalized_repo = parse_repo(raw_identifier)
+    except SourceError:
+        normalized_repo = None
+    if normalized_repo is not None:
+        for index, spec in enumerate(specs):
+            if spec.repo == normalized_repo:
+                return index, spec
+
+    available = ", ".join(sorted(spec.identifier for spec in specs))
+    fail(f"unknown source {raw_identifier!r}; configured sources: {available}")
+
+
+def prune_target_directory(target: Path) -> bool:
+    path = PROJECT_ROOT / target
+    if not path.exists() and not path.is_symlink():
+        return False
+    if path.is_symlink() or not path.is_dir():
+        path.unlink()
+    else:
+        shutil.rmtree(path)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1050,21 +1150,29 @@ def render_lock(commits: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def write_lock_atomic(commits: dict[str, str]) -> None:
-    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+def write_text_atomic(path: Path, content: str, *, prefix: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
-        prefix=".source-lock-",
+        prefix=prefix,
         suffix=".tmp",
-        dir=LOCK_FILE.parent,
+        dir=path.parent,
         text=True,
     )
     os.close(fd)
     temporary = Path(temp_name)
     try:
-        temporary.write_text(render_lock(commits), encoding="utf-8")
-        temporary.replace(LOCK_FILE)
+        temporary.write_text(content, encoding="utf-8")
+        temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def write_lock_atomic(commits: dict[str, str]) -> None:
+    write_text_atomic(LOCK_FILE, render_lock(commits), prefix=".source-lock-")
+
+
+def write_source_atomic(content: str) -> None:
+    write_text_atomic(SOURCE_FILE, content, prefix=".source-toml-")
 
 
 
@@ -1626,69 +1734,193 @@ def cmd_add(
     """Append a new [[sources]] entry to source.toml (config only, no network)."""
     try:
         normalized_repo = parse_repo(repo)
-    except SourceError as exc:
-        log(str(exc), LogLevel.ERROR)
-        return 1
-
-    for selector in skills:
-        try:
+        for selector in skills:
             validate_selector(selector)
-        except SourceError as exc:
-            log(str(exc), LogLevel.ERROR)
-            return 1
-
-    if target is None:
-        target = f"skills/{normalized_repo.split('/')[1]}"
-    try:
+        if target is None:
+            target = f"skills/{normalized_repo.split('/')[1]}"
         normalized_target = normalize_relative_path(target, field="target")
+
+        existing = parse_sources()
+        if any(spec.repo == normalized_repo for spec in existing):
+            fail(f"repo already configured: {normalized_repo}")
+
+        new_spec = SourceSpec(
+            repo=normalized_repo,
+            path=None,
+            branch=None,
+            target=normalized_target,
+            selectors=skills,
+            package_name=None,
+        )
+        text = SOURCE_FILE.read_text(encoding="utf-8")
+        block = render_source_block(new_spec)
+        if not text or text.endswith("\n\n"):
+            separator = ""
+        elif text.endswith("\n"):
+            separator = "\n"
+        else:
+            separator = "\n\n"
+        candidate = text + separator + block
+        validate_source_candidate(candidate)
+        write_source_atomic(candidate)
     except SourceError as exc:
         log(str(exc), LogLevel.ERROR)
         return 1
-
-    try:
-        existing = parse_sources()
-    except SourceError as exc:
-        log(f"existing source.toml is invalid: {exc}", LogLevel.ERROR)
+    except OSError as exc:
+        log(str(exc), LogLevel.ERROR)
         return 1
 
-    identifiers = {s.identifier for s in existing}
-    if normalized_repo in identifiers:
-        log(f"repo already configured: {normalized_repo}", LogLevel.ERROR)
-        return 1
-    targets = {s.target for s in existing}
-    if normalized_target in targets:
-        log(f"target already used: {normalized_target.as_posix()}", LogLevel.ERROR)
-        return 1
-
-    # Reuse the real parser for validation: build candidate text and parse it
-    # together with the existing file so every check (collisions, syntax, etc.)
-    # matches hand-written config exactly.
-    skills_str = "[" + ", ".join(toml_string(s) for s in skills) + "]"
-    block = (
-        "\n[[sources]]\n"
-        f"repo = {toml_string(normalized_repo)}\n"
-        f"target = {toml_string(normalized_target.as_posix())}\n"
-        f"skills = {skills_str}\n"
+    log(
+        f"Added {normalized_repo} -> {normalized_target.as_posix()}/ "
+        f"(skills: {', '.join(skills)})"
     )
-    candidate = SOURCE_FILE.read_text(encoding="utf-8") + block
-    with tempfile.TemporaryDirectory() as temp_dir:
-        probe = Path(temp_dir) / "source.toml"
-        probe.write_text(candidate, encoding="utf-8")
-        original = SOURCE_FILE
-        try:
-            # parse_sources reads the module-level SOURCE_FILE; temporarily point
-            # it at the candidate so validation exercises the real code path.
-            globals()["SOURCE_FILE"] = probe
-            parse_sources()
-        except SourceError as exc:
-            log(f"candidate source is invalid: {exc}", LogLevel.ERROR)
-            return 1
-        finally:
-            globals()["SOURCE_FILE"] = original
-
-    SOURCE_FILE.write_text(candidate, encoding="utf-8")
-    log(f"Added {normalized_repo} -> {normalized_target.as_posix()}/ (skills: {', '.join(skills)})")
     log("Run 'just update' to sync, then 'just link-omp' to link.")
+    return 0
+
+
+def cmd_remove(identifier: str) -> int:
+    """Remove a configured source and prune its materialized target and lock entry."""
+    try:
+        specs = parse_sources()
+        index, spec = resolve_configured_source(specs, identifier)
+        text = SOURCE_FILE.read_text(encoding="utf-8")
+        layout = source_block_layout(text)
+        if len(layout) != len(specs):
+            fail("source.toml block layout does not match parsed sources")
+
+        block_start, _, block_end = layout[index]
+        candidate = text[:block_start] + text[block_end:]
+        validate_source_candidate(candidate)
+        write_source_atomic(candidate)
+
+        pruned_target = False
+        if not spec.is_local:
+            pruned_target = prune_target_directory(spec.target)
+
+        removed_lock = False
+        if spec.repo is not None:
+            locked = load_lock()
+            if spec.repo in locked:
+                locked.pop(spec.repo)
+                write_lock_atomic(locked)
+                removed_lock = True
+    except SourceError as exc:
+        log(str(exc), LogLevel.ERROR)
+        return 1
+    except OSError as exc:
+        log(str(exc), LogLevel.ERROR)
+        return 1
+
+    log(f"Removed {spec.identifier} from source.toml.")
+    if spec.is_local:
+        log(f"  kept local source directory: {spec.target.as_posix()}/")
+    elif pruned_target:
+        log(f"  pruned target: {spec.target.as_posix()}/")
+    else:
+        log(f"  target not present: {spec.target.as_posix()}/")
+    if removed_lock:
+        log(f"  removed lock entry: {cast(str, spec.repo)}")
+    log("Run 'just link-omp' or 'just link-opencode' to prune links.")
+    return 0
+
+
+def cmd_edit(
+    identifier: str,
+    *,
+    target: str | None = None,
+    skills: tuple[str, ...] = (),
+    branch: str | None = None,
+    package_name: str | None = None,
+) -> int:
+    """Update an existing source entry in source.toml (config only, no network)."""
+    try:
+        if (
+            target is None
+            and not skills
+            and branch is None
+            and package_name is None
+        ):
+            fail(
+                "edit requires at least one of "
+                "--target, --skills, --branch, --package-name"
+            )
+
+        specs = parse_sources()
+        index, existing = resolve_configured_source(specs, identifier)
+
+        if existing.is_local and (branch is not None or package_name is not None):
+            fail("local source cannot specify --branch or --package-name")
+
+        new_target = (
+            normalize_relative_path(target, field="target")
+            if target is not None
+            else existing.target
+        )
+        new_selectors = skills if skills else existing.selectors
+        for selector in new_selectors:
+            validate_selector(selector)
+
+        new_spec = SourceSpec(
+            repo=existing.repo,
+            path=existing.path,
+            branch=branch if branch is not None else existing.branch,
+            target=new_target,
+            selectors=new_selectors,
+            package_name=(
+                package_name if package_name is not None else existing.package_name
+            ),
+        )
+
+        old_target_path = PROJECT_ROOT / existing.target
+        new_target_path = PROJECT_ROOT / new_target
+        target_changed = new_target != existing.target
+        if (
+            target_changed
+            and (old_target_path.exists() or old_target_path.is_symlink())
+            and new_target_path.is_relative_to(old_target_path)
+        ):
+            fail(
+                f"new target {new_target.as_posix()} is inside old target "
+                f"{existing.target.as_posix()}; remove the old target first"
+            )
+
+        text = SOURCE_FILE.read_text(encoding="utf-8")
+        layout = source_block_layout(text)
+        if len(layout) != len(specs):
+            fail("source.toml block layout does not match parsed sources")
+
+        _, header_start, block_end = layout[index]
+        replacement = render_source_block(new_spec)
+        if block_end < len(text):
+            replacement += "\n"
+        candidate = text[:header_start] + replacement + text[block_end:]
+        validate_source_candidate(candidate)
+        write_source_atomic(candidate)
+
+        pruned_target = False
+        if target_changed:
+            pruned_target = prune_target_directory(existing.target)
+    except SourceError as exc:
+        log(str(exc), LogLevel.ERROR)
+        return 1
+    except OSError as exc:
+        log(str(exc), LogLevel.ERROR)
+        return 1
+
+    log(f"Updated {new_spec.identifier} in source.toml.")
+    if target_changed:
+        if pruned_target:
+            log(f"  pruned old target: {existing.target.as_posix()}/")
+        else:
+            log(f"  old target not present: {existing.target.as_posix()}/")
+        log(f"  new target: {new_target.as_posix()}/")
+    if skills:
+        log(f"  selectors: {', '.join(new_selectors)}")
+    if new_spec.branch != existing.branch:
+        log(f"  branch: {new_spec.branch or '-'}")
+    if new_spec.package_name != existing.package_name:
+        log(f"  package_name: {new_spec.package_name or '-'}")
+    log("Run 'just update' to apply changes.")
     return 0
 
 
@@ -1703,11 +1935,16 @@ def usage() -> None:
         "  python .github/scripts/source.py check [--json]\n"
         "  python .github/scripts/source.py update [repo ...]\n"
         "  python .github/scripts/source.py add <repo> [--target <dir>] [--skills <sel> ...]\n"
+        "  python .github/scripts/source.py remove <source>\n"
+        "  python .github/scripts/source.py edit <source> [--target <dir>] [--skills <sel> ...]\n"
+        "      [--branch <branch>] [--package-name <name>]\n"
         "  python .github/scripts/source.py link <destination> [--force]\n"
         "\n"
         "update with no repo syncs every source that needs it.\n"
         "update <repo> [...] syncs only the named repo(s), e.g. update Mic92/mics-skills.\n"
-        "add appends a [[sources]] entry (default target skills/<repo>, skills skills/*)."\
+        "add appends a [[sources]] entry (default target skills/<repo>, skills skills/*).\n"
+        "remove deletes the source entry and prunes its synced target and lock entry.\n"
+        "edit updates target/selectors/branch/package_name for an existing source."\
     )
 
 
@@ -1758,6 +1995,50 @@ def main(argv: list[str]) -> int:
             return 2
         selected = tuple(skills) if skills else ("skills/*",)
         return cmd_add(repo, target=target, skills=selected)
+
+    if command == "remove":
+        if len(argv) != 3:
+            usage()
+            return 2
+        return cmd_remove(argv[2])
+
+    if command == "edit":
+        identifier = None
+        target = None
+        skills: list[str] = []
+        branch = None
+        package_name = None
+        i = 2
+        while i < len(argv):
+            arg = argv[i]
+            if arg == "--target" and i + 1 < len(argv):
+                target = argv[i + 1]
+                i += 2
+            elif arg == "--skills" and i + 1 < len(argv):
+                skills.append(argv[i + 1])
+                i += 2
+            elif arg == "--branch" and i + 1 < len(argv):
+                branch = argv[i + 1]
+                i += 2
+            elif arg == "--package-name" and i + 1 < len(argv):
+                package_name = argv[i + 1]
+                i += 2
+            elif not arg.startswith("-") and identifier is None:
+                identifier = arg
+                i += 1
+            else:
+                usage()
+                return 2
+        if identifier is None:
+            usage()
+            return 2
+        return cmd_edit(
+            identifier,
+            target=target,
+            skills=tuple(skills),
+            branch=branch,
+            package_name=package_name,
+        )
 
     if command == "link":
         if len(argv) < 3:

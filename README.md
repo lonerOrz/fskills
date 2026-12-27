@@ -19,6 +19,8 @@ A declarative, deterministic skill package manager and aggregator for AI agents.
 
 ```bash
 just add <owner/repo>        # register a source (also accepts GitHub HTTPS/SSH URLs)
+just remove <source>         # remove a source, prune its target and lock entry
+just edit <source> [opts]    # update target/skills/branch/package-name
 just update [repo ...]       # sync all, or only the named repos, then pin the lockfile
 just check                   # report drift; --json for machine-readable output
 just link <path>             # symlink skills into <path> (supports --force)
