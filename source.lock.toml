@@ -41,10 +41,6 @@ repo = "programmersd21/ratatui-skill"
 commit = "8aa5c8a405c7e8f45b07885b22d28e1e34a70ad7"
 
 [[sources]]
-repo = "google/skills"
-commit = "d2539b36e10eaa0bdf82cd317e7c2474e36b86a1"
-
-[[sources]]
 repo = "RealAdarsh/cpp-to-rust-skill"
 commit = "44c4a858b2e7b672ed2e91d4a84fbf51feb7f32c"
 
