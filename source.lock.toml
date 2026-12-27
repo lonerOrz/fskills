@@ -55,3 +55,7 @@ commit = "95425ddeaa260935288e498ac36f1a8a7cbd90e6"
 [[sources]]
 repo = "LearnPrompt/vibecoding-humanizer"
 commit = "4f5f659c842e90d009d1ae3ec85affc64ab582f6"
+
+[[sources]]
+repo = "QiuChenly/how-qiuchenly-works"
+commit = "36d2ad702810fdbac1e681fa9b6e83b5d2362357"

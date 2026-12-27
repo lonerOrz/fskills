@@ -118,3 +118,8 @@ skills = ["skills/*"]
 repo = "LearnPrompt/vibecoding-humanizer"
 target = "skills/vibecoding-humanizer"
 skills = ["*"]
+
+[[sources]]
+repo = "QiuChenly/how-qiuchenly-works"
+target = "skills/how-qiuchenly-works"
+skills = ["how-qiuchenly-works"]
