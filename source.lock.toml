@@ -6,19 +6,19 @@ commit = "5dfde9398c548c9a5f7bb6b4854ecd9188bc596a"
 
 [[sources]]
 repo = "mattpocock/skills"
-commit = "6634aff3416b6cd9cc6ac825ab68349096ff35eb"
+commit = "a4351dd7ce7ab86cc94a183efb05abaccbae2470"
 
 [[sources]]
 repo = "longbridge/gpui-kit"
-commit = "37e1bfd31fa37dcf7c3d281e1d834f0a050981b4"
+commit = "f7dce873252bae9074ea25b603eee92195c049e1"
 
 [[sources]]
 repo = "Leonxlnx/taste-skill"
-commit = "bada7b70eb0c0f0d59ebfeac5c3022d54646b0eb"
+commit = "033b4aa63209158a6a8dd90c8a20bc2e782efbca"
 
 [[sources]]
 repo = "MidAutumnMoon/TaysiTsuki"
-commit = "f1e8a4528ffec932cbfafa9691ce003b95c75241"
+commit = "b4b5d85448491e4ca6a713dd2ceb1297d55321f1"
 
 [[sources]]
 repo = "morganlinton/BeautifulRust"
@@ -30,7 +30,7 @@ commit = "b1aa55a4c2b6cdae48056e3f825a623b8624642c"
 
 [[sources]]
 repo = "longbridge/nsh"
-commit = "d3cfd44a67bb465ff7f7ddc75b681d3d9e7c9d33"
+commit = "05fbf12793917d040b1944d4c2661a29b5a681e3"
 
 [[sources]]
 repo = "analyticalmonk/explain-this"
@@ -42,7 +42,7 @@ commit = "8aa5c8a405c7e8f45b07885b22d28e1e34a70ad7"
 
 [[sources]]
 repo = "google/skills"
-commit = "4f45609398939b38c39045e4c1d0a184b99838ac"
+commit = "d2539b36e10eaa0bdf82cd317e7c2474e36b86a1"
 
 [[sources]]
 repo = "RealAdarsh/cpp-to-rust-skill"
@@ -50,7 +50,7 @@ commit = "44c4a858b2e7b672ed2e91d4a84fbf51feb7f32c"
 
 [[sources]]
 repo = "cathrynlavery/diagram-design"
-commit = "95425ddeaa260935288e498ac36f1a8a7cbd90e6"
+commit = "987b52658a9dd4f1677a9fdd44c26c41d259bda4"
 
 [[sources]]
 repo = "LearnPrompt/vibecoding-humanizer"
