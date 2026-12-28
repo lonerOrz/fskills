@@ -28,4 +28,4 @@ just link <path>             # symlink skills into <path> (supports --force)
 
 Typical flow: `add` → `update` → `link <path>`.
 
-Sources live in `source.toml`; revisions are pinned in `source.lock.toml`. A directory is a skill package if it holds `SKILL.md`. Selectors in `source.toml`: `*` (all), `path/*` (direct children), `path/to/skill` (exact), `path/^regex` (regex children). `add` defaults to `skills/*` and `skills/<repo>`.
+Sources live in `source.toml`; revisions are pinned in `source.lock.toml`. A directory is a skill package if it holds `SKILL.md`. Selectors in `source.toml`: `*` (all), `path/*` (direct children), `path/to/skill` (exact), `path/^regex` (regex children). Prefix any selector with `!` to exclude matches, so wildcard entries pick up upstream additions automatically while keeping a short exclusion list (e.g. `skills/*` + `!skills/duplicate`). `add` defaults to `skills/*` and `skills/<repo>`.

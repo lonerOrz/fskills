@@ -18,19 +18,15 @@ commit = "033b4aa63209158a6a8dd90c8a20bc2e782efbca"
 
 [[sources]]
 repo = "MidAutumnMoon/TaysiTsuki"
-commit = "b4b5d85448491e4ca6a713dd2ceb1297d55321f1"
+commit = "85ce54d9b2fb16a80a07d90c8f34fed2aded462f"
 
 [[sources]]
 repo = "morganlinton/BeautifulRust"
 commit = "355776404b0a115df476401f86e3cbe2bc9cd15d"
 
 [[sources]]
-repo = "DeVaNsHk72/oxidize"
-commit = "b1aa55a4c2b6cdae48056e3f825a623b8624642c"
-
-[[sources]]
 repo = "longbridge/nsh"
-commit = "05fbf12793917d040b1944d4c2661a29b5a681e3"
+commit = "61f8239bde0ff4110e6be1097b293d707a6d40df"
 
 [[sources]]
 repo = "analyticalmonk/explain-this"
@@ -41,16 +37,8 @@ repo = "programmersd21/ratatui-skill"
 commit = "8aa5c8a405c7e8f45b07885b22d28e1e34a70ad7"
 
 [[sources]]
-repo = "RealAdarsh/cpp-to-rust-skill"
-commit = "44c4a858b2e7b672ed2e91d4a84fbf51feb7f32c"
-
-[[sources]]
 repo = "cathrynlavery/diagram-design"
 commit = "987b52658a9dd4f1677a9fdd44c26c41d259bda4"
-
-[[sources]]
-repo = "LearnPrompt/vibecoding-humanizer"
-commit = "4f5f659c842e90d009d1ae3ec85affc64ab582f6"
 
 [[sources]]
 repo = "QiuChenly/how-qiuchenly-works"

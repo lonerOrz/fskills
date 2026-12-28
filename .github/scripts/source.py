@@ -387,38 +387,48 @@ def parse_repo(value: object) -> str:
     return repo
 
 
+def is_exclusion_selector(selector: str) -> bool:
+    return selector.startswith("!")
+
+
 def validate_selector(selector: str) -> None:
+    original = selector
+    if is_exclusion_selector(selector):
+        selector = selector[1:]
+        if not selector or is_exclusion_selector(selector):
+            fail(f"invalid selector: {original!r}")
+
     if selector == "*":
         return
 
     if selector.startswith("/") or "\\" in selector:
-        fail(f"invalid selector: {selector!r}")
+        fail(f"invalid selector: {original!r}")
 
     if selector.endswith("/*"):
         base = selector[:-2]
         if not base:
-            fail(f"invalid selector: {selector!r}")
+            fail(f"invalid selector: {original!r}")
         normalize_selector_path(base)
         return
 
     path = PurePosixPath(selector)
     if not path.parts:
-        fail(f"invalid selector: {selector!r}")
+        fail(f"invalid selector: {original!r}")
 
     last = path.parts[-1]
     if last.startswith("^"):
         if len(path.parts) < 2:
-            fail(f"regex selector requires a base directory: {selector!r}")
+            fail(f"regex selector requires a base directory: {original!r}")
         base = PurePosixPath(*path.parts[:-1])
         normalize_selector_path(base.as_posix())
         try:
             re.compile(last)
         except re.error as exc:
-            fail(f"invalid regex in selector {selector!r}: {exc}")
+            fail(f"invalid regex in selector {original!r}: {exc}")
         return
 
     if any(char in selector for char in "*?[]"):
-        fail(f"unsupported selector syntax: {selector!r}")
+        fail(f"unsupported selector syntax: {original!r}")
 
     normalize_selector_path(selector)
 
@@ -457,6 +467,8 @@ def parse_sources(path: Path | None = None) -> tuple[SourceSpec, ...]:
         )
         for selector in selectors:
             validate_selector(selector)
+        if not any(not is_exclusion_selector(selector) for selector in selectors):
+            fail(f"sources[{index}].skills must include at least one non-exclusion selector")
 
         if has_repo:
             repo = parse_repo(raw.get("repo"))
@@ -975,28 +987,27 @@ def package_for_directory(
     return ResolvedPackage(source_path=directory, name=directory.name)
 
 
-def resolve_all(
+def collect_all_packages(
     snapshot: RepositorySnapshot,
-    wrap_name: str | None = None,
-) -> tuple[ResolvedPackage, ...]:
+) -> dict[PurePosixPath, ResolvedPackage]:
     packages: dict[PurePosixPath, ResolvedPackage] = {}
-
-    if wrap_name is not None:
-        if PurePosixPath("SKILL.md") not in snapshot.files:
-            fail(
-                f"selector '*' expected SKILL.md at repository root "
-                f"to materialize a single-skill package '{wrap_name}'"
-            )
-        package = ResolvedPackage(source_path=PurePosixPath("."), name=wrap_name)
-        packages[package.source_path] = package
-        return (package,)
-
     for skill_file in snapshot.files:
         if skill_file.name != "SKILL.md":
             continue
         root = package_root_for_skill_file(skill_file)
         packages[root] = ResolvedPackage(source_path=root, name=root.name)
+    return packages
 
+
+def resolve_all(
+    snapshot: RepositorySnapshot,
+    wrap_name: str | None = None,
+) -> tuple[ResolvedPackage, ...]:
+    if wrap_name is not None and PurePosixPath("SKILL.md") in snapshot.files:
+        package = ResolvedPackage(source_path=PurePosixPath("."), name=wrap_name)
+        return (package,)
+
+    packages = collect_all_packages(snapshot)
     if not packages:
         fail("selector '*' matched no SKILL.md files")
 
@@ -1007,9 +1018,13 @@ def resolve_children(
     snapshot: RepositorySnapshot,
     base: PurePosixPath,
     pattern: re.Pattern[str] | None = None,
+    *,
+    strict: bool = True,
 ) -> tuple[ResolvedPackage, ...]:
     if base not in snapshot.directories:
-        fail(f"selector path does not exist: {base.as_posix()}")
+        if strict:
+            fail(f"selector path does not exist: {base.as_posix()}")
+        return ()
 
     packages: dict[PurePosixPath, ResolvedPackage] = {}
     children = sorted(
@@ -1025,6 +1040,8 @@ def resolve_children(
             packages[package.source_path] = package
 
     if not packages:
+        if not strict:
+            return ()
         selector = (
             f"{base.as_posix()}/*"
             if pattern is None
@@ -1035,15 +1052,24 @@ def resolve_children(
     return tuple(sorted(packages.values(), key=lambda p: p.source_path.as_posix()))
 
 
-def resolve_exact(snapshot: RepositorySnapshot, path: PurePosixPath) -> ResolvedPackage:
+def resolve_exact(
+    snapshot: RepositorySnapshot,
+    path: PurePosixPath,
+    *,
+    strict: bool = True,
+) -> tuple[ResolvedPackage, ...]:
     if path not in snapshot.directories:
-        fail(f"skill path does not exist: {path.as_posix()}")
+        if strict:
+            fail(f"skill path does not exist: {path.as_posix()}")
+        return ()
 
     package = package_for_directory(snapshot, path)
     if package is None:
-        fail(f"path is not a skill package (SKILL.md not found): {path.as_posix()}")
+        if strict:
+            fail(f"path is not a skill package (SKILL.md not found): {path.as_posix()}")
+        return ()
 
-    return package
+    return (package,)
 
 
 def resolve_selector(
@@ -1068,7 +1094,34 @@ def resolve_selector(
             fail(f"invalid regex in selector {selector!r}: {exc}")
         return resolve_children(snapshot, base, pattern)
 
-    return (resolve_exact(snapshot, path),)
+    return resolve_exact(snapshot, path)
+
+
+def resolve_exclusion_selector(
+    snapshot: RepositorySnapshot,
+    selector: str,
+) -> tuple[ResolvedPackage, ...]:
+    body = selector[1:]
+    if body == "*":
+        return tuple(collect_all_packages(snapshot).values())
+
+    if body.endswith("/*"):
+        return resolve_children(
+            snapshot, normalize_selector_path(body[:-2]), strict=False
+        )
+
+    path = PurePosixPath(body)
+    last = path.parts[-1]
+
+    if last.startswith("^"):
+        base = PurePosixPath(*path.parts[:-1])
+        try:
+            pattern = re.compile(last)
+        except re.error as exc:
+            fail(f"invalid regex in selector {selector!r}: {exc}")
+        return resolve_children(snapshot, base, pattern, strict=False)
+
+    return resolve_exact(snapshot, path, strict=False)
 
 
 def resolve_packages(
@@ -1076,20 +1129,42 @@ def resolve_packages(
     selectors: tuple[str, ...],
     wrap_name: str | None = None,
 ) -> tuple[ResolvedPackage, ...]:
-    packages: dict[PurePosixPath, ResolvedPackage] = {}
-    names: dict[str, PurePosixPath] = {}
+    includes = tuple(
+        selector for selector in selectors if not is_exclusion_selector(selector)
+    )
+    if not includes:
+        fail("at least one non-exclusion selector is required")
 
-    for selector in selectors:
+    packages: dict[PurePosixPath, ResolvedPackage] = {}
+    for selector in includes:
         for package in resolve_selector(snapshot, selector, wrap_name):
-            previous = names.get(package.name)
-            if previous is not None and previous != package.source_path:
-                fail(
-                    f"skill name collision: {package.name!r}\n"
-                    f"  first: {previous.as_posix()}\n"
-                    f"  second: {package.source_path.as_posix()}"
-                )
-            names[package.name] = package.source_path
             packages[package.source_path] = package
+
+    excluded: set[PurePosixPath] = set()
+    for selector in selectors:
+        if not is_exclusion_selector(selector):
+            continue
+        for package in resolve_exclusion_selector(snapshot, selector):
+            excluded.add(package.source_path)
+
+    packages = {
+        path: package
+        for path, package in packages.items()
+        if path not in excluded
+    }
+    if not packages:
+        fail("selectors matched no skill packages after exclusions")
+
+    names: dict[str, PurePosixPath] = {}
+    for package in sorted(packages.values(), key=lambda p: p.source_path.as_posix()):
+        previous = names.get(package.name)
+        if previous is not None and previous != package.source_path:
+            fail(
+                f"skill name collision: {package.name!r}\n"
+                f"  first: {previous.as_posix()}\n"
+                f"  second: {package.source_path.as_posix()}"
+            )
+        names[package.name] = package.source_path
 
     return tuple(sorted(packages.values(), key=lambda p: p.source_path.as_posix()))
 
@@ -1217,7 +1292,10 @@ def build_source_state(
     repo = cast(str, spec.repo)
     branch, remote_commit = resolve_repo_remote_head(repo, spec.branch)
     snapshot = build_repository_snapshot(repo, branch, remote_commit)
-    wrap_name = spec.package_name if spec.selectors == ("*",) else None
+    includes = tuple(
+        selector for selector in spec.selectors if not is_exclusion_selector(selector)
+    )
+    wrap_name = spec.package_name if includes == ("*",) else None
     packages = resolve_packages(snapshot, spec.selectors, wrap_name)
 
     return SourceState(
@@ -1944,7 +2022,8 @@ def usage() -> None:
         "update <repo> [...] syncs only the named repo(s), e.g. update Mic92/mics-skills.\n"
         "add appends a [[sources]] entry (default target skills/<repo>, skills skills/*).\n"
         "remove deletes the source entry and prunes its synced target and lock entry.\n"
-        "edit updates target/selectors/branch/package_name for an existing source."\
+        "edit updates target/selectors/branch/package_name for an existing source.\n"
+        "selectors support leading \"!\" to exclude matches, e.g. skills/* + !skills/duplicate.",
     )
 
 

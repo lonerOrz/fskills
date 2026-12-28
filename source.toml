@@ -1,5 +1,6 @@
 # Remote: repo + optional branch/target/skills. Local: path + optional target/skills.
 # Selectors: "*" (recursive), "path/*" (direct children), "path/to/skill" (exact), "path/^regex" (regex children).
+# Prefix a selector with "!" to exclude it; missing exclusion targets are ignored.
 # A directory is a skill package if it contains SKILL.md; inside "skill/", the parent is the root.
 # Optional: package_name (overrides repo-leaf default for root-wrapped single-skill repos).
 
@@ -8,9 +9,14 @@
 repo = "Mic92/mics-skills"
 target = "skills/mic92"
 skills = [
-    "browser-cli",
-    "context7-cli",
-    "kagi-search",
+    "*",
+    "!calendar-cli",
+    "!db-cli",
+    "!gmaps-cli",
+    "!pexpect-cli",
+    "!screenshot-cli",
+    "!tasker-cli",
+    "!weather-cli",
 ]
 
 
@@ -18,9 +24,12 @@ skills = [
 repo = "mattpocock/skills"
 target = "skills/matt"
 skills = [
-    "skills/engineering/*",
-    "skills/productivity/*",
-    "skills/in-progress/*",
+    "*",
+    "!skills/misc/*",
+    "!skills/engineering/ask-matt",
+    "!skills/productivity/handoff",
+    "!skills/productivity/wait-what",
+    "!skills/in-progress/claude-handoff",
 ]
 
 
@@ -36,7 +45,7 @@ skills = [
 repo = "Leonxlnx/taste-skill"
 target = "skills/taste"
 skills = [
-    "skills/taste-skill",
+    "skills/*",
 ]
 
 
@@ -45,20 +54,14 @@ repo = "MidAutumnMoon/TaysiTsuki"
 target = "skills/TaysiTsuki"
 skills = [
     "home/agents/skills/*",
+    "!home/agents/skills/handoff",
+    "!home/agents/skills/grill-me",
 ]
 
 
 [[sources]]
 repo = "morganlinton/BeautifulRust"
 target = "skills/BeautifulRust"
-skills = [
-    "skills/*",
-]
-
-
-[[sources]]
-repo = "DeVaNsHk72/oxidize"
-target = "skills/oxidize"
 skills = [
     "skills/*",
 ]
@@ -88,13 +91,6 @@ skills = [
 ]
 
 
-# Single-skill repo (SKILL.md at root) → one package named after the repo.
-[[sources]]
-repo = "RealAdarsh/cpp-to-rust-skill"
-target = "skills/cpp-to-rust-skill"
-skills = ["*"]
-
-
 # Local self-authored; never fetched, never locked.
 [[sources]]
 path = "skills/loner"
@@ -104,11 +100,6 @@ skills = ["*"]
 repo = "cathrynlavery/diagram-design"
 target = "skills/diagram-design"
 skills = ["skills/*"]
-
-[[sources]]
-repo = "LearnPrompt/vibecoding-humanizer"
-target = "skills/vibecoding-humanizer"
-skills = ["*"]
 
 [[sources]]
 repo = "QiuChenly/how-qiuchenly-works"

@@ -43,6 +43,84 @@ class SourceCliTest(unittest.TestCase):
             code = func(*args, **kwargs)
         return code, output.getvalue()
 
+
+    def make_snapshot(self, paths: tuple[str, ...]):
+        files = frozenset(self.source.PurePosixPath(path) for path in paths)
+        directories: set = set()
+        for path in files:
+            for parent in path.parents:
+                if parent != self.source.PurePosixPath("."):
+                    directories.add(parent)
+        return self.source.RepositorySnapshot(
+            branch="main",
+            commit="a" * 40,
+            files=files,
+            directories=frozenset(directories),
+        )
+
+    def test_selectors_exclude_without_listing_includes(self) -> None:
+        snapshot = self.make_snapshot(
+            (
+                "skills/keep/SKILL.md",
+                "skills/drop/SKILL.md",
+                "skills/drop-extra/SKILL.md",
+            )
+        )
+        packages = self.source.resolve_packages(
+            snapshot,
+            ("skills/*", "!skills/drop", "!skills/not-upstream"),
+        )
+        self.assertEqual(
+            [package.name for package in packages], ["drop-extra", "keep"]
+        )
+
+        # Upstream additions are picked up without touching the exclusion list.
+        snapshot = self.make_snapshot(
+            (
+                "skills/keep/SKILL.md",
+                "skills/drop/SKILL.md",
+                "skills/new/SKILL.md",
+            )
+        )
+        packages = self.source.resolve_packages(snapshot, ("skills/*", "!skills/drop"))
+        self.assertEqual([package.name for package in packages], ["keep", "new"])
+
+    def test_selector_validation_requires_include_and_accepts_exclusions(self) -> None:
+        self.source.validate_selector("!skills/duplicate")
+        self.source.validate_selector("!skills/*")
+        with self.assertRaises(self.source.SourceError):
+            self.source.validate_selector("!")
+        with self.assertRaises(self.source.SourceError):
+            self.source.validate_selector("!!skills/duplicate")
+
+        self.write_config(
+            '[[sources]]\n'
+            'repo = "owner/foo"\n'
+            'skills = ["!skills/duplicate"]\n'
+        )
+        with self.assertRaises(self.source.SourceError):
+            self.source.parse_sources()
+
+
+    def test_star_selector_wraps_root_skill_or_falls_back_to_all(self) -> None:
+        root = self.make_snapshot(("SKILL.md",))
+        packages = self.source.resolve_packages(root, ("*",), "repo-leaf")
+        self.assertEqual(
+            [(package.name, package.source_path.as_posix()) for package in packages],
+            [("repo-leaf", ".")],
+        )
+
+        nested = self.make_snapshot(
+            ("pkg/skill/SKILL.md", "other/SKILL.md")
+        )
+        packages = self.source.resolve_packages(
+            nested, ("*", "!other"), "repo-leaf"
+        )
+        self.assertEqual(
+            [package.name for package in packages],
+            ["pkg"],
+        )
+
     def test_add_uses_candidate_validation_and_renders_block(self) -> None:
         self.write_config("")
         code, _ = self.run_command(
